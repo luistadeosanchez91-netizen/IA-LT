@@ -1,101 +1,128 @@
 import flet as ft
-import requests
-import random
-import math
-from collections import Counter
+import urllib.request
+import json
+import ssl
 
 BIN_ID = "6b28a7bb1b791d55a101e024"
-API_KEY = "$2a$10$eYzG6kWaLDNJxqqePoPJkeMyKGKi1UMztUNMWKLVLWEgN3XrkPL5S"
+JSONBIN_KEY = "$2a$10$eYzG6kWaLDNJxqqePoPJkeMyKGKi1UMztUNMWKLVLWEgN3XrkPL5S"
+GROQ_KEY = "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"
 
-API_KEY = "".join(c for c in API_KEY if 32 <= ord(c) <= 126).strip()
-URL = "https://api." + "jsonbin.io/v3/b/" + BIN_ID
-HEADERS = {"X-Master-Key": API_KEY, "Content-Type": "application/json"}
+JSONBIN_KEY = "".join(c for c in JSONBIN_KEY if 32 <= ord(c) <= 126).strip()
+GROQ_KEY = "".join(c for c in GROQ_KEY if 32 <= ord(c) <= 126).strip()
 
-# Motor de IA ligero en Python puro (Similitud del coseno)
-def similitud_texto(texto1, texto2):
-    p1 = Counter(texto1.lower().split())
-    p2 = Counter(texto2.lower().split())
-    comunes = set(p1.keys()) & set(p2.keys())
-    numerador = sum(p1[x] * p2[x] for x in comunes)
-    suma1 = sum(p1[x]**2 for x in p1.keys())
-    suma2 = sum(p2[x]**2 for x in p2.keys())
-    denominador = math.sqrt(suma1) * math.sqrt(suma2)
-    return float(numerador) / denominador if denominador else 0.0
+URL_NUBE = "https://api." + "jsonbin.io/v3/b/" + BIN_ID
+URL_IA = "https://openrouter." + "ai" + "/api/v1/chat/completions"
+SSL_CTX = ssl._create_unverified_context()
+
+def leer_diccionario():
+    req = urllib.request.Request(URL_NUBE, headers={"X-Master-Key": JSONBIN_KEY})
+    with urllib.request.urlopen(req, context=SSL_CTX, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))["record"]
+        if "jergas" not in data:
+            data["jergas"] = {"btw": "por cierto"}
+        return data
+
+def guardar_diccionario(datos):
+    cuerpo = json.dumps(datos).encode("utf-8")
+    req = urllib.request.Request(
+        URL_NUBE,
+        data=cuerpo,
+        headers={"X-Master-Key": JSONBIN_KEY, "Content-Type": "application/json"},
+        method="PUT"
+    )
+    with urllib.request.urlopen(req, context=SSL_CTX, timeout=10) as resp:
+        return resp.status == 200
+
+def preguntar_ia(mensaje, historial, jergas):
+    glosario = "\n".join([f"- '{k}' significa: {v}" for k, v in jergas.items()])
+    sistema = (
+        "Eres IA LT, un asistente personal amigable que habla español natural. "
+        "Usa este diccionario de expresiones personales que el usuario te ha enseñado:\n"
+        f"{glosario}"
+    )
+    mensajes_api = [{"role": "system", "content": sistema}] + historial[-8:] + [{"role": "user", "content": mensaje}]
+    "model": "meta-llama/llama-3.3-70b-instruct:free",
+    cuerpo = json.dumps({
+        "model": "openai/gpt-oss-120b",
+        "messages": mensajes_api,
+        "temperature": 0.7
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        URL_IA,
+        data=cuerpo,
+        headers={
+            "Authorization": f"Bearer {GROQ_KEY}",
+            "Content-Type": "application/json"
+        },
+        method="POST"
+    )
+    with urllib.request.urlopen(req, context=SSL_CTX, timeout=15) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+        return res["choices"][0]["message"]["content"]
 
 def main(page: ft.Page):
     page.title = "IA LT"
     page.theme_mode = ft.ThemeMode.DARK
     page.padding = 15
 
-    memoria = requests.get(URL, headers=HEADERS).json()["record"]
-
     chat = ft.ListView(expand=True, spacing=10, auto_scroll=True)
-    entrada = ft.TextField(hint_text="Escribe un mensaje...", expand=True)
+    historial = []
 
-    txt_frase = ft.TextField(label="Cuando yo diga... (ej. tengo hambre)")
-    txt_tema = ft.TextField(label="Tema (ej. comida)")
-    txt_resp = ft.TextField(label="La IA debe responder...")
+    try:
+        memoria = leer_diccionario()
+        chat.controls.append(ft.Text("IA LT: ¡Lista! Ya entiendo español y cargué tu diccionario personal.", color="cyan"))
+    except Exception as ex:
+        memoria = {"jergas": {"btw": "por cierto"}}
+        chat.controls.append(ft.Text(f"Aviso de nube: {ex}", color="orange"))
 
-    def guardar_aprendizaje(e):
-        if txt_frase.value and txt_tema.value and txt_resp.value:
-            f = txt_frase.value.lower().strip()
-            t = txt_tema.value.lower().strip()
-            r = txt_resp.value.strip()
+    entrada = ft.TextField(hint_text="Escríbeme lo que sea...", expand=True)
+    txt_expresion = ft.TextField(label="Expresión o palabra (ej. btw)")
+    txt_significado = ft.TextField(label="¿Qué significa? (ej. por cierto)")
 
-            memoria["frases"].append(f)
-            memoria["intenciones"].append(t)
-            if t not in memoria["respuestas"]:
-                memoria["respuestas"][t] = []
-            memoria["respuestas"][t].append(r)
-
-            requests.put(URL, json=memoria, headers=HEADERS)
-
+    def guardar_palabra(e):
+        if txt_expresion.value and txt_significado.value:
+            exp = txt_expresion.value.lower().strip()
+            sig = txt_significado.value.strip()
+            memoria["jergas"][exp] = sig
             dialogo.open = False
-            chat.controls.append(ft.Text(f"IA: ¡Aprendido! Ya sé qué responder sobre '{t}'.", color="green"))
-            txt_frase.value = txt_tema.value = txt_resp.value = ""
+            try:
+                guardar_diccionario(memoria)
+                chat.controls.append(ft.Text(f"IA LT: ¡Guardado! Ya sé que '{exp}' significa '{sig}'.", color="green"))
+            except Exception as ex:
+                chat.controls.append(ft.Text(f"Error al guardar: {ex}", color="red"))
+            txt_expresion.value = txt_significado.value = ""
             page.update()
 
     dialogo = ft.AlertDialog(
-        title=ft.Text("Enséñale algo nuevo a tu IA"),
-        content=ft.Column([txt_frase, txt_tema, txt_resp], tight=True),
-        actions=[ft.TextButton("Guardar en la nube", on_click=guardar_aprendizaje)],
+        title=ft.Text("Enseñar expresión nueva"),
+        content=ft.Column([txt_expresion, txt_significado], tight=True),
+        actions=[ft.TextButton("Guardar en mi nube", on_click=guardar_palabra)],
     )
     page.overlay.append(dialogo)
-
-    def abrir_ensenar(e):
-        dialogo.open = True
-        page.update()
 
     def enviar_mensaje(e):
         if not entrada.value:
             return
-        texto_usuario = entrada.value.strip()
-        chat.controls.append(ft.Text(f"Tú: {texto_usuario}", weight="bold"))
+        texto = entrada.value.strip()
+        chat.controls.append(ft.Text(f"Tú: {texto}", weight="bold"))
         entrada.value = ""
-
-        mejor_puntaje = 0.0
-        mejor_intencion = None
-
-        for frase, intencion in zip(memoria["frases"], memoria["intenciones"]):
-            puntaje = similitud_texto(texto_usuario, frase)
-            if puntaje > mejor_puntaje:
-                mejor_puntaje = puntaje
-                mejor_intencion = intencion
-
-        if mejor_puntaje < 0.35 or not mejor_intencion:
-            resp = "Todavía no entiendo eso. Toca el botón '+' para enseñarme."
-        else:
-            resp = random.choice(memoria["respuestas"][mejor_intencion])
-
-        chat.controls.append(ft.Text(f"IA: {resp}", color="cyan"))
         page.update()
 
-    chat.controls.append(ft.Text("IA: ¡Hola! Memoria conectada a la nube.", color="cyan"))
+        try:
+            respuesta = preguntar_ia(texto, historial, memoria["jergas"])
+            historial.append({"role": "user", "content": texto})
+            historial.append({"role": "assistant", "content": respuesta})
+        except Exception as ex:
+            respuesta = f"Error al conectar con Groq: {ex}"
+
+        chat.controls.append(ft.Text(f"IA LT: {respuesta}", color="cyan"))
+        page.update()
 
     page.add(
         chat,
         ft.Row([
-            ft.IconButton(icon=ft.Icons.ADD_CIRCLE, on_click=abrir_ensenar, tooltip="Enseñar"),
+            ft.IconButton(icon=ft.Icons.ADD_CIRCLE, on_click=lambda e: (setattr(dialogo, "open", True), page.update()), tooltip="Enseñar expresión"),
             entrada,
             ft.IconButton(icon=ft.Icons.SEND, on_click=enviar_mensaje)
         ])
