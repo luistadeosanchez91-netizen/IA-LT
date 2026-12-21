@@ -32,11 +32,14 @@ jobs:
           flutter-version: '3.24.5'
           channel: 'stable'
 
+      - name: Aceptar licencias Android
+        run: yes | flutter doctor --android-licenses || true
+
       - name: Instalar Flet
         run: pip install flet==0.25.2
 
       - name: Compilar APK para Android
-        run: flet build apk --project ia_lt --product "IA LT"
+        run: flet build apk --project ia_lt --product "IA LT" --no-rich-output
 
       - name: Guardar APK listo para descargar
         uses: actions/upload-artifact@v4
